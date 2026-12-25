@@ -409,6 +409,9 @@ class Provider(Dataset):
             self._even_input_clusters[sig] = members
         inputs = np.array([int(rng.choice(m)) for m in members], dtype=np.int64)
 
+        # random order, so any region can be the first (reference) view for first_cam
+        inputs = rng.permutation(inputs)
+
         if k_tgt <= 0:
             return inputs, []
 
