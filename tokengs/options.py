@@ -71,7 +71,10 @@ class Options:
     num_input_views: int = 4
     znear: float = 0.025
     zfar: float = 125.0
-    camera_normalization_method: Literal["mean_cam", "first_cam"] = "first_cam"
+    # Reference frame for all cameras. "mean_cam": average input pose. "first_cam": first
+    # input view. "look_at": for object-centric views; faces the point the input views look
+    # at, from their mean distance, so the content sits in front of the reference camera.
+    camera_normalization_method: Literal["mean_cam", "first_cam", "look_at"] = "first_cam"
     camera_scale_method: Literal["constant", "distance", "bound", "pointmap"] = "constant"
     pointmap_trim_lo: float = 0.0
     pointmap_trim_hi: float = 1.0

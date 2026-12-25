@@ -130,6 +130,50 @@ class Provider(Dataset):
         c2ws = torch.matmul(pos_avg_inv.unsqueeze(0), c2ws)
         return c2ws
 
+    def _normalize_camera_look_at(self, c2ws):
+        """Re-express all cameras relative to a virtual camera that looks at the scene center.
+
+        Meant for object-centric rigs, where the mean camera position falls inside the
+        object. The reference camera is placed outside, at the mean input-camera distance
+        from the center, so the content lies in front of it (+z) as in forward-facing
+        training data. Expects OpenCV c2ws; only input views define the reference.
+        """
+        input_c2ws = c2ws[:self.opt.num_input_views].double()
+        positions = input_c2ws[:, :3, 3]  # (V, 3)
+        forwards = F.normalize(input_c2ws[:, :3, 2], dim=-1)  # (V, 3)
+
+        # scene center: least-squares closest point to all viewing axes
+        eye = torch.eye(3, dtype=positions.dtype, device=positions.device)
+        proj = eye - forwards[:, :, None] * forwards[:, None, :]  # (V, 3, 3)
+        A = proj.mean(0)
+        if torch.linalg.eigvalsh(A)[0] < 1e-6:
+            raise ValueError(
+                "look_at camera normalization needs input views with different viewing directions; "
+                "these are (nearly) parallel, so the scene center is undefined. Use mean_cam instead."
+            )
+        center = torch.linalg.solve(A, (proj @ positions[:, :, None]).mean(0)[:, 0])
+
+        # step back from the center along the average center-to-camera direction
+        offsets = positions - center
+        side = F.normalize(offsets, dim=-1).mean(0)
+        if side.norm() < 1e-4:
+            raise ValueError(
+                "look_at camera normalization is undefined: the input views surround the scene center "
+                "so evenly that their average direction cancels out."
+            )
+        side = F.normalize(side, dim=0)
+        position = center + offsets.norm(dim=-1).mean() * side
+
+        # gram-schmidt process, same as mean_cam
+        forward = -side
+        down_avg = input_c2ws[:, :3, 1].mean(0)
+        down = F.normalize(down_avg - down_avg.dot(forward) * forward, dim=0)
+        right = torch.cross(down, forward, dim=0)
+
+        ref_c2w = torch.eye(4, dtype=positions.dtype, device=positions.device)
+        ref_c2w[:3] = torch.stack([right, down, forward, position], dim=1)
+        return (torch.inverse(ref_c2w) @ c2ws.double()).to(c2ws.dtype)
+
     def _compute_pointmap_scale(self, raw_depths, c2ws, raw_intrinsics):
         """Normalize cameras by mean input point distance from the origin."""
         V = min(self.opt.num_input_views, len(raw_depths))
@@ -190,6 +234,8 @@ class Provider(Dataset):
         # relative pose
         if self.opt.camera_normalization_method == 'mean_cam':
             c2ws = self._normalize_camera_mean_cam(c2ws)
+        elif self.opt.camera_normalization_method == 'look_at':
+            c2ws = self._normalize_camera_look_at(c2ws)
         elif self.opt.camera_normalization_method == 'first_cam':
             c2ws = torch.inverse(c2ws[0]).unsqueeze(0) @ c2ws
         else:
